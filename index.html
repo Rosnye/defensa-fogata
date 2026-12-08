@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Defensa de la Fogata</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0e1424">
+<link rel="stylesheet" href="comun.css">
+<style>
+  :root{--principal:#ff9f1c;--sombra:#a85a00} body{background:#05070f} #escena{background:#0e1424}
+  #cartas{display:flex;flex-direction:column;gap:10px;width:100%;max-width:310px}
+  .carta{display:grid;grid-template-columns:52px 1fr;align-items:center;gap:2px 10px;text-align:left;background:var(--crema);padding:12px 14px;box-shadow:0 5px 0 #b8a98a}
+  .carta:active{transform:translateY(4px);box-shadow:0 1px 0 #b8a98a}
+  .carta span{grid-row:1/3;font-size:36px;text-align:center} .carta strong{font-size:18px} .carta small{font-size:13px;font-weight:700;opacity:.75}
+</style>
+</head>
+<body>
+<div id="escena">
+  <canvas id="lienzo" aria-label="Área de juego"></canvas>
+  <div id="hud" class="oculto">
+    <div><div class="marcador" id="noche">Noche 1</div><div class="sub" id="info"></div></div>
+    <div class="iconos"><button class="icono btnSonido"></button></div>
+  </div>
+  <div id="menu" class="capa">
+    <button class="icono btnSonido esquina"></button>
+    <h1>DEFENSA<span>DE LA FOGATA</span></h1>
+    <div class="hueco"></div>
+    <button class="btn" id="btnJugar">ENCENDER</button>
+    <div class="datos"><div class="dato">Récord <b id="menuRecord">0 noches</b></div></div>
+    <p class="ayuda">De noche, toca a las criaturas antes de que apaguen tu fogata. Al amanecer, elige una mejora. ¿Cuántas noches resistirás?</p>
+    <a class="portal" href="https://rosnye.github.io/juegos/">← Más juegos</a>
+  </div>
+  <div id="dia" class="capa velo oculto" style="background:rgba(255,170,90,.35)">
+    <h2 id="diaTitulo">¡Amaneció!</h2>
+    <p class="ayuda" style="opacity:1;font-weight:800">Elige una mejora para la próxima noche</p>
+    <div id="cartas"></div>
+  </div>
+  <div id="fin" class="capa velo oculto">
+    <h2 id="finTitulo"></h2>
+    <div class="puntaje" id="finPuntos">0</div>
+    <div id="nuevoRecord" class="record oculto">¡NUEVO RÉCORD!</div>
+    <div class="datos" id="finDatos"></div>
+    <button class="btn" id="btnOtra">OTRA VEZ</button>
+    <button class="btn sec" id="btnMenu">Menú</button>
+  </div>
+</div>
+<script src="comun.js"></script>
+<script>
+"use strict";
+const datos = guardado('defensaFogata.v1', {record:0, mudo:false});
+conectarSonido(datos);
+const L = prepararLienzo(), ctx = L.ctx, W = L.W, fx = Efectos();
+const TIPOS = {
+  sombra:    {hp:1, vel:36, dano:1, r:13, c:'#7b5cff'},
+  murcielago:{hp:1, vel:64, dano:1, r:11, c:'#ff5ab0', zig:true},
+  fantasma:  {hp:2, vel:42, dano:2, r:14, c:'#bff4ff', fase:true},
+  golem:     {hp:5, vel:20, dano:3, r:21, c:'#8a7f72'}
+};
+const MEJORAS = [
+  {id:'dano', e:'💥', n:'Golpe fuerte', d:'+1 de daño por toque'},
+  {id:'radio', e:'🎯', n:'Toque amplio', d:'Golpeas un área 30% más grande'},
+  {id:'lena', e:'🪵', n:'Más leña', d:'+3 de vida máxima y cura todo'},
+  {id:'chispa', e:'⚡', n:'Chispas', d:'Cada golpe salta a un enemigo cercano más'},
+  {id:'espiritu', e:'🔥', n:'Espíritu guardián', d:'Una llama orbita la fogata y quema'},
+  {id:'calor', e:'♨️', n:'Calor', d:'Cerca del fuego van 35% más lentos', unica:true},
+  {id:'torre', e:'🕯️', n:'Antorcha', d:'Dispara sola a la criatura más cercana'},
+  {id:'cura', e:'❤️', n:'Descanso', d:'Recupera 5 de vida'}
+];
+let J, reloj = 0;
+const fuego = () => ({x:W/2, y:L.VH*.56});
+
+function nueva(estado){
+  J = {estado, noche:1, vida:10, vidaMax:10, enemigos:[], cola:[], tSalida:1, dano:1, radio:36, chispas:0, espiritus:0, calor:false, torres:0, tTorre:0, balas:[], rayos:[], anillos:[], bajas:0, temblor:0, tomadas:{}, tDia:0, avisoNoche:2};
+}
+function demo(){
+  nueva('menu');
+  for (let i=0;i<6;i++) { const a = i*Math.PI/3 + .4; J.enemigos.push(crear(['sombra','murcielago','fantasma','golem','sombra','murcielago'][i], a, 150 + (i%2)*40)); }
+  $('hud').classList.add('oculto'); $('menuRecord').textContent = datos.record + (datos.record === 1 ? ' noche' : ' noches'); mostrarCapa('menu');
+}
+function jugar(){ activarAudio(); fx.limpiar(); nueva('noche'); empezarNoche(); $('hud').classList.remove('oculto'); mostrarCapa(null); }
+function crear(tipo, ang, dist){
+  const t = TIPOS[tipo], f = fuego(), hp = t.hp + Math.floor((J.noche - 1)/5) + (tipo === 'golem' ? Math.floor((J.noche - 1)/3)*2 : 0);
+  return {tipo, x:f.x + Math.cos(ang)*dist, y:f.y + Math.sin(ang)*dist, hp, max:hp, t:azar(0, 7), golpe:0, tEsp:0};
+}
+function empezarNoche(){
+  const n = J.noche, total = 8 + n*4;
+  J.cola = [];
+  for (let i=0;i<total;i++) {
+    const r = Math.random();
+    J.cola.push(n >= 4 && r < .12 ? 'golem' : n >= 3 && r < .3 ? 'fantasma' : n >= 2 && r < .55 ? 'murcielago' : 'sombra');
+  }
+  J.tSalida = 1.2; J.estado = 'noche'; J.avisoNoche = 2.2; hud();
+  acorde([196, 233, 294], .5, 'triangle', .08, .15);
+}
+function hud(){
+  $('noche').textContent = 'Noche ' + J.noche;
+  $('info').textContent = `❤️ ${Math.max(0, Math.ceil(J.vida))}/${J.vidaMax}   💀 ${J.bajas}`;
+}
+function salidaIntervalo(){ return Math.max(.2, 1.3 - J.noche*.1) * azar(.6, 1.3); }
+function lejos(){
+  const f = fuego(), a = azar(0, Math.PI*2);
+  return {a, d:Math.hypot(Math.max(f.x, W - f.x), Math.max(f.y, L.VH - f.y)) + 30};
+}
+function herir(e, d, x, y){
+  e.hp -= d; e.golpe = .15;
+  if (e.hp <= 0 && !e.muerto) {
+    e.muerto = true; J.bajas++;
+    fx.estallar(e.x, e.y, TIPOS[e.tipo].c, 14, 160, 200); fx.estallar(e.x, e.y, '#fff', 5, 100, 200);
+    tono(500 + Math.random()*200, 120, .14, 'square', .07);
+    hud();
+  } else tono(300, 200, .06, 'triangle', .08);
+}
+function tocar(p){
+  if (J.estado !== 'noche') return;
+  J.anillos.push({x:p.x, y:p.y, r:J.radio, t:.25});
+  const golpeados = [];
+  for (const e of J.enemigos) {
+    if (e.muerto || !visible(e)) continue;
+    if (Math.hypot(e.x - p.x, e.y - p.y) < J.radio + TIPOS[e.tipo].r) { herir(e, J.dano); golpeados.push(e); }
+  }
+  if (!golpeados.length) { tono(180, 140, .05, 'sine', .05); return; }
+  vibrar(10);
+  if (J.chispas > 0) {
+    let desde = golpeados[0];
+    const usados = new Set(golpeados);
+    for (let k=0;k<J.chispas;k++) {
+      const sig = J.enemigos.filter(e => !e.muerto && !usados.has(e) && visible(e)).sort((a, b) => Math.hypot(a.x - desde.x, a.y - desde.y) - Math.hypot(b.x - desde.x, b.y - desde.y))[0];
+      if (!sig || Math.hypot(sig.x - desde.x, sig.y - desde.y) > 140) break;
+      J.rayos.push({x0:desde.x, y0:desde.y, x1:sig.x, y1:sig.y, t:.2}); herir(sig, 1); usados.add(sig); desde = sig;
+    }
+    tono(1200, 400, .1, 'sawtooth', .04);
+  }
+}
+const visible = e => !TIPOS[e.tipo].fase || Math.sin(e.t*1.8) > -.35;
+function opciones(){
+  const pool = MEJORAS.filter(m => !(m.unica && J.tomadas[m.id]) && !(m.id === 'cura' && J.vida >= J.vidaMax));
+  const res = [];
+  while (res.length < 3 && pool.length) res.push(pool.splice(Math.floor(Math.random()*pool.length), 1)[0]);
+  return res;
+}
+function amanecer(){
+  J.estado = 'amanecer'; J.tDia = 1.4;
+  acorde([392, 494, 587, 784], .25, 'triangle', .12, .1);
+}
+function mostrarDia(){
+  J.estado = 'dia';
+  J.vida = Math.min(J.vidaMax, J.vida + 1); hud();
+  $('diaTitulo').textContent = '¡Amaneció! Noche ' + J.noche + ' superada';
+  const c = $('cartas'); c.textContent = '';
+  for (const m of opciones()) {
+    const b = document.createElement('button'); b.className = 'carta';
+    const e = document.createElement('span'), n = document.createElement('strong'), d = document.createElement('small');
+    e.textContent = m.e; n.textContent = m.n + (J.tomadas[m.id] ? ' ' + 'I'.repeat(Math.min(3, J.tomadas[m.id] + 1)) : ''); d.textContent = m.d;
+    b.append(e, n, d);
+    b.onclick = () => { aplicar(m.id); J.noche++; mostrarCapa(null); empezarNoche(); };
+    c.append(b);
+  }
+  mostrarCapa('dia');
+}
+function aplicar(id){
+  J.tomadas[id] = (J.tomadas[id] || 0) + 1;
+  if (id === 'dano') J.dano++;
+  if (id === 'radio') J.radio *= 1.3;
+  if (id === 'lena') { J.vidaMax += 3; J.vida = J.vidaMax; }
+  if (id === 'chispa') J.chispas++;
+  if (id === 'espiritu') J.espiritus++;
+  if (id === 'calor') J.calor = true;
+  if (id === 'torre') J.torres++;
+  if (id === 'cura') J.vida = Math.min(J.vidaMax, J.vida + 5);
+  acorde([523, 784, 1047], .15, 'square', .08); hud();
+}
+function terminar(){
+  J.estado = 'fin';
+  const sobrevividas = J.noche - 1, nuevo = sobrevividas > datos.record;
+  if (nuevo) datos.record = sobrevividas;
+  datos.guardar(); $('hud').classList.add('oculto');
+  mostrarFin('La fogata se apagó…', sobrevividas + (sobrevividas === 1 ? ' noche' : ' noches'), nuevo, [['Récord', datos.record], ['Criaturas', J.bajas]]);
+}
+
+function actualizar(dt){
+  reloj += dt; fx.actualizar(dt); J.temblor = Math.max(0, J.temblor - dt); J.avisoNoche = Math.max(0, J.avisoNoche - dt);
+  const f = fuego();
+  if (Math.random() < dt*14) fx.estallar(f.x + azar(-10, 10), f.y - 18, elegir(['#ffb347','#ff7a1f','#ffd23f']), 1, 30, -120);
+  for (const a of J.anillos) a.t -= dt; J.anillos = J.anillos.filter(a => a.t > 0);
+  for (const r of J.rayos) r.t -= dt; J.rayos = J.rayos.filter(r => r.t > 0);
+  if (J.estado === 'menu') { for (const e of J.enemigos) { e.t += dt; const a = Math.atan2(e.y - f.y, e.x - f.x) + dt*.25, d = Math.hypot(e.x - f.x, e.y - f.y); e.x = f.x + Math.cos(a)*d; e.y = f.y + Math.sin(a)*d; } return; }
+  if (J.estado === 'amanecer') { if ((J.tDia -= dt) <= 0) mostrarDia(); return; }
+  if (J.estado === 'perdiendo') { if ((J.tFin -= dt) <= 0) terminar(); return; }
+  if (J.estado !== 'noche') return;
+  if (J.cola.length && (J.tSalida -= dt) <= 0) {
+    const {a, d} = lejos(), grupo = J.noche >= 3 && Math.random() < .35 ? azarInt(2, 3) : 1;
+    for (let k=0; k<grupo && J.cola.length; k++) J.enemigos.push(crear(J.cola.shift(), a + azar(-.25, .25), d + k*26));
+    J.tSalida = salidaIntervalo()*grupo;
+  }
+  for (const e of J.enemigos) {
+    if (e.muerto) continue;
+    const t = TIPOS[e.tipo], dx = f.x - e.x, dy = f.y - e.y, d = Math.hypot(dx, dy) || 1;
+    e.t += dt; e.golpe = Math.max(0, e.golpe - dt); e.tEsp = Math.max(0, e.tEsp - dt);
+    let v = t.vel*(1 + Math.min(1.2, (J.noche - 1)*.08));
+    if (J.calor && d < 110) v *= .65;
+    let mx = dx/d*v, my = dy/d*v;
+    if (t.zig) { const s = Math.sin(e.t*5)*70; mx += -dy/d*s; my += dx/d*s; }
+    e.x += mx*dt; e.y += my*dt;
+    if (d < 28) {
+      e.muerto = true; J.vida -= t.dano; J.temblor = .3; hud();
+      fx.estallar(f.x, f.y, '#555', 12, 140, 100); tono(150, 60, .3, 'sawtooth', .14); vibrar(50);
+      if (J.vida <= 0) { J.estado = 'perdiendo'; J.tFin = 1.6; acorde([294, 247, 196, 147], .3, 'sawtooth', .1, .15); return; }
+    }
+  }
+  // espíritus guardianes
+  for (let k=0;k<J.espiritus;k++) {
+    const a = reloj*2.2 + k*Math.PI*2/J.espiritus, sx = f.x + Math.cos(a)*72, sy = f.y + Math.sin(a)*72;
+    for (const e of J.enemigos) if (!e.muerto && e.tEsp <= 0 && visible(e) && Math.hypot(e.x - sx, e.y - sy) < TIPOS[e.tipo].r + 12) { herir(e, 1); e.tEsp = .5; }
+  }
+  // antorchas
+  if (J.torres > 0 && (J.tTorre -= dt) <= 0) {
+    const obj = J.enemigos.filter(e => !e.muerto && visible(e) && Math.hypot(e.x - f.x, e.y - f.y) < 260).sort((a, b) => Math.hypot(a.x - f.x, a.y - f.y) - Math.hypot(b.x - f.x, b.y - f.y))[0];
+    if (obj) { J.balas.push({x:f.x, y:f.y - 20, e:obj}); tono(800, 400, .08, 'triangle', .05); }
+    J.tTorre = Math.max(.45, 1.6 - (J.torres - 1)*.3);
+  }
+  for (const b of J.balas) {
+    if (b.e.muerto) { b.fin = true; continue; }
+    const dx = b.e.x - b.x, dy = b.e.y - b.y, d = Math.hypot(dx, dy);
+    if (d < 10) { herir(b.e, 1); b.fin = true; fx.estallar(b.x, b.y, '#ffb347', 6, 80, 0); continue; }
+    b.x += dx/d*340*dt; b.y += dy/d*340*dt;
+  }
+  J.balas = J.balas.filter(b => !b.fin);
+  J.enemigos = J.enemigos.filter(e => !e.muerto);
+  if (!J.cola.length && !J.enemigos.length) amanecer();
+}
+
+function criatura(e){
+  const t = TIPOS[e.tipo], r = t.r, bob = Math.sin(e.t*6)*2, vis = visible(e);
+  ctx.save(); ctx.translate(e.x, e.y + bob);
+  ctx.globalAlpha = vis ? 1 : .25;
+  const c = e.golpe > 0 ? '#fff' : t.c;
+  if (e.tipo === 'murcielago') {
+    const ala = Math.sin(e.t*18)*6;
+    ctx.fillStyle = c; for (const s of [-1, 1]) { ctx.beginPath(); ctx.moveTo(s*4, -2); ctx.lineTo(s*22, -8 - ala); ctx.lineTo(s*17, 4); ctx.lineTo(s*10, 0); ctx.closePath(); ctx.fill(); }
+    ovalo(ctx, 0, 0, r*.8, r*.8, c);
+  } else if (e.tipo === 'fantasma') {
+    ctx.fillStyle = c; ctx.beginPath(); ctx.arc(0, -2, r, Math.PI, 0);
+    for (let k=0;k<=4;k++) ctx.lineTo(r - k*r/2, r + (k % 2 ? -4 : 2) + Math.sin(e.t*6 + k)*2);
+    ctx.closePath(); ctx.fill();
+  } else if (e.tipo === 'golem') {
+    ctx.fillStyle = c; ctx.beginPath(); ctx.roundRect(-r, -r, r*2, r*2, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.fillRect(-r + 4, 2, r*2 - 8, 4); ctx.fillRect(-4, -r + 4, 4, 10);
+  } else {
+    ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(-r, r*.8);
+    ctx.quadraticCurveTo(-r, -r*1.1, 0, -r*1.1); ctx.quadraticCurveTo(r, -r*1.1, r, r*.8);
+    for (let k=0;k<=4;k++) ctx.lineTo(r - k*r/2, r*.8 + (k % 2 ? -4 : 0)); ctx.fill();
+  }
+  if (e.max > 1 && e.hp < e.max) { ctx.globalAlpha = 1; ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(-14, -r - 12, 28, 4); ctx.fillStyle = '#ff4d6d'; ctx.fillRect(-14, -r - 12, 28*e.hp/e.max, 4); }
+  ctx.restore();
+}
+function ojos(e){
+  const t = TIPOS[e.tipo], bob = Math.sin(e.t*6)*2, f = fuego(), a = Math.atan2(f.y - e.y, f.x - e.x);
+  if (!visible(e)) return;
+  const col = e.tipo === 'fantasma' ? '#1b4a5c' : '#ffe14f';
+  for (const s of [-1, 1]) {
+    const x = e.x + s*t.r*.35 + Math.cos(a)*2, y = e.y + bob - t.r*.15 + Math.sin(a)*2;
+    if (e.tipo !== 'fantasma') { ctx.globalAlpha = .35; ovalo(ctx, x, y, 5, 5, col); ctx.globalAlpha = 1; }
+    ovalo(ctx, x, y, 2.4, 2.8, col);
+  }
+}
+function dibujar(){
+  const VH = L.VH, f = fuego();
+  ctx.save();
+  if (J.temblor > 0) ctx.translate(azar(-3, 3), azar(-3, 3));
+  ctx.fillStyle = '#26402c'; ctx.fillRect(-5, -5, W + 10, VH + 10);
+  for (let i=0;i<60;i++) { const x = ruido(i)*W, y = ruido(i+90)*VH; ctx.strokeStyle = '#38603f'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 3, y - 7); ctx.moveTo(x, y); ctx.lineTo(x + 3, y - 8); ctx.stroke(); }
+  for (let i=0;i<9;i++) { const a = i*Math.PI*2/9; ovalo(ctx, f.x + Math.cos(a)*30, f.y + 6 + Math.sin(a)*18, 8, 6, '#6b6a72'); }
+  ctx.strokeStyle = 'rgba(255,255,255,.06)'; ctx.setLineDash([4, 8]); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(f.x, f.y, 110, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+  for (const e of J.enemigos) criatura(e);
+  // leños y llamas
+  ctx.fillStyle = '#6b3e1f'; ctx.save(); ctx.translate(f.x, f.y + 6); ctx.rotate(.4); ctx.fillRect(-20, -4, 40, 9); ctx.rotate(-.8); ctx.fillRect(-20, -4, 40, 9); ctx.restore();
+  const vivo = J.estado !== 'fin' && J.estado !== 'perdiendo' ? 1 : Math.max(.15, J.tFin/1.6);
+  const tam = (.6 + .4*Math.max(0, J.vida)/J.vidaMax)*vivo;
+  for (const [c, s, fase] of [['#ff5a1f', 1, 0], ['#ffa62b', .7, 1.3], ['#fff1a8', .38, 2.1]]) {
+    const h = 40*s*tam*(1 + .12*Math.sin(reloj*12 + fase)), w = 18*s*tam;
+    ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(f.x - w, f.y); ctx.quadraticCurveTo(f.x - w*1.1, f.y - h*.5, f.x + Math.sin(reloj*7 + fase)*4, f.y - h); ctx.quadraticCurveTo(f.x + w*1.1, f.y - h*.5, f.x + w, f.y); ctx.fill();
+  }
+  for (let k=0;k<J.espiritus;k++) {
+    const a = reloj*2.2 + k*Math.PI*2/J.espiritus, sx = f.x + Math.cos(a)*72, sy = f.y + Math.sin(a)*72;
+    ctx.globalAlpha = .35; ovalo(ctx, sx, sy, 14, 14, '#7fe3ff'); ctx.globalAlpha = 1; ovalo(ctx, sx, sy, 7, 7, '#d8f8ff');
+  }
+  for (const b of J.balas) { ovalo(ctx, b.x, b.y, 7, 7, '#ff7a1f'); ovalo(ctx, b.x, b.y, 3.5, 3.5, '#fff1a8'); }
+  // oscuridad con la luz de la fogata
+  const dia = J.estado === 'amanecer' ? 1 - J.tDia/1.4 : J.estado === 'dia' ? 1 : 0;
+  const luz = 130 + 60*tam + Math.sin(reloj*9)*4;
+  const g = ctx.createRadialGradient(f.x, f.y, luz*.35, f.x, f.y, luz*2.2);
+  g.addColorStop(0, 'rgba(255,150,60,.10)'); g.addColorStop(.35, 'rgba(10,8,30,.15)'); g.addColorStop(1, `rgba(4,4,16,${.88*(1 - dia)})`);
+  ctx.fillStyle = g; ctx.fillRect(-5, -5, W + 10, VH + 10);
+  if (dia > 0) { ctx.fillStyle = `rgba(255,190,110,${.18*dia})`; ctx.fillRect(0, 0, W, VH); }
+  for (const e of J.enemigos) ojos(e);
+  for (const r of J.rayos) { ctx.strokeStyle = `rgba(160,230,255,${r.t*5})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(r.x0, r.y0); ctx.lineTo((r.x0 + r.x1)/2 + azar(-8, 8), (r.y0 + r.y1)/2 + azar(-8, 8)); ctx.lineTo(r.x1, r.y1); ctx.stroke(); }
+  for (const a of J.anillos) { ctx.strokeStyle = `rgba(255,220,150,${a.t*3})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(a.x, a.y, a.r*(1.2 - a.t), 0, 7); ctx.stroke(); }
+  fx.dibujar(ctx);
+  if (J.estado !== 'menu') {
+    const p = Math.max(0, J.vida)/J.vidaMax;
+    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.beginPath(); ctx.roundRect(f.x - 40, f.y + 34, 80, 9, 4); ctx.fill();
+    ctx.fillStyle = p > .5 ? '#ffb347' : p > .25 ? '#ff7a1f' : '#ff4d6d'; ctx.beginPath(); ctx.roundRect(f.x - 40, f.y + 34, 80*p, 9, 4); ctx.fill();
+  }
+  ctx.restore();
+  if (J.estado === 'noche' && J.avisoNoche > 0) {
+    ctx.globalAlpha = Math.min(1, J.avisoNoche);
+    texto(ctx, 'Noche ' + J.noche, W/2, VH*.2, 34, '#fff6e0', '#0e1424');
+    if (J.noche === 1) texto(ctx, 'Toca a las criaturas', W/2, VH*.2 + 38, 18, '#ffd23f', '#0e1424');
+    ctx.globalAlpha = 1;
+  }
+}
+
+L.lienzo.addEventListener('pointerdown', e => { e.preventDefault(); activarAudio(); tocar(L.punto(e)); });
+$('btnJugar').onclick = $('btnOtra').onclick = jugar;
+$('btnMenu').onclick = demo;
+
+demo();
+iniciarBucle(dt => { actualizar(dt); dibujar(); });
+window.__juego = {get J(){ return J; }, jugar, tocar, actualizar, aplicar, datos};
+</script>
+</body>
+</html>
